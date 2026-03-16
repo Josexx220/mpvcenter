@@ -14,13 +14,16 @@ PLAYLISTS_DIR = APP_DIR / "playlists"
 CONFIG_FILE = APP_DIR / "config.json"
 TIMEOUT = 20
 
-VERSION = "0.5"
+VERSION = "0.6"
 APP_NAME = "MPVCenter"
+
+YOUTUBE_SEARCH_CACHE: dict[str, list[dict]] = {}
 
 DEFAULT_CONFIG = {
     "player": "mpv",
     "youtube_format": "bestvideo*+bestaudio/best",
     "youtube_audio_format": "bestaudio",
+    "youtube_search_limit": 5,
     "youtube_search_history": [],
     "recently_played": [],
     "history_limit": 30,
@@ -113,12 +116,26 @@ def check_dependencies() -> list[str]:
     return missing
 
 
-def choose_m3u_quality(url: str) -> str | None:
-    """
-    Si la URL parece ser HLS (.m3u8), permite elegir calidad.
-    Devuelve el valor para --hls-bitrate o None.
-    """
+def choose_from_list(items: list[str], title: str = "Elegí una opción") -> int | None:
+    if not items:
+        print("No hay elementos para mostrar.")
+        return None
 
+    print(f"\n== {title} ==")
+    for i, item in enumerate(items, 1):
+        print(f"{i}. {item}")
+    print("0. Volver")
+
+    while True:
+        choice = input("\nNúmero: ").strip()
+        if choice == "0":
+            return None
+        if choice.isdigit() and 1 <= int(choice) <= len(items):
+            return int(choice) - 1
+        print("Opción inválida.")
+
+
+def choose_m3u_quality(url: str) -> str | None:
     if ".m3u8" not in url.lower():
         return None
 
@@ -235,25 +252,6 @@ def save_playlist_from_source(source: str, filename: str | None = None) -> Path:
     target = PLAYLISTS_DIR / filename
     target.write_text(text, encoding="utf-8")
     return target
-
-
-def choose_from_list(items: list[str], title: str = "Elegí una opción") -> int | None:
-    if not items:
-        print("No hay elementos para mostrar.")
-        return None
-
-    print(f"\n== {title} ==")
-    for i, item in enumerate(items, 1):
-        print(f"{i}. {item}")
-    print("0. Volver")
-
-    while True:
-        choice = input("\nNúmero: ").strip()
-        if choice == "0":
-            return None
-        if choice.isdigit() and 1 <= int(choice) <= len(items):
-            return int(choice) - 1
-        print("Opción inválida.")
 
 
 def menu_playlists() -> None:
@@ -391,17 +389,41 @@ def menu_radios() -> None:
             print("Opción inválida.")
 
 
-def yt_dlp_json(args: list[str]) -> dict:
-    cmd = ["yt-dlp", "-J", *args]
+def yt_dlp_json(args: list[str], flat: bool = False) -> dict:
+    cmd = [
+        "yt-dlp",
+        "-J",
+        "--no-warnings",
+        "--no-playlist",
+    ]
+
+    if flat:
+        cmd.append("--flat-playlist")
+
+    cmd.extend(args)
+
     result = subprocess.run(cmd, capture_output=True, text=True, check=False)
     if result.returncode != 0:
         raise RuntimeError(result.stderr.strip() or "yt-dlp falló")
+
     return json.loads(result.stdout)
 
 
-def youtube_search(query: str, limit: int = 10) -> list[dict]:
-    data = yt_dlp_json([f"ytsearch{limit}:{query}"])
-    return data.get("entries", []) or []
+def youtube_search(query: str, limit: int | None = None) -> list[dict]:
+    cfg = load_config()
+    if limit is None:
+        limit = int(cfg.get("youtube_search_limit", 5))
+
+    cache_key = f"{query.strip().lower()}::{limit}"
+
+    if cache_key in YOUTUBE_SEARCH_CACHE:
+        return YOUTUBE_SEARCH_CACHE[cache_key]
+
+    data = yt_dlp_json([f"ytsearch{limit}:{query}"], flat=True)
+    entries = data.get("entries", []) or []
+
+    YOUTUBE_SEARCH_CACHE[cache_key] = entries
+    return entries
 
 
 def get_available_resolutions(url: str) -> list[int]:
@@ -478,6 +500,24 @@ def play_youtube(
         print("\nDetenido por el usuario.")
 
 
+def build_youtube_result_lists(results: list[dict]) -> tuple[list[str], list[str]]:
+    labels = []
+    urls = []
+
+    for item in results:
+        title = item.get("title", "Sin título")
+        uploader = item.get("uploader", "Canal desconocido")
+        url = item.get("webpage_url") or item.get("url")
+
+        if url and not str(url).startswith("http"):
+            url = f"https://www.youtube.com/watch?v={url}"
+
+        labels.append(f"{title} | {uploader}")
+        urls.append(url)
+
+    return labels, urls
+
+
 def show_youtube_search_history() -> None:
     cfg = load_config()
     history = cfg.get("youtube_search_history", [])
@@ -500,16 +540,7 @@ def show_youtube_search_history() -> None:
                 print("No encontré resultados.")
                 continue
 
-            labels = []
-            urls = []
-
-            for item in results:
-                title = item.get("title", "Sin título")
-                duration = item.get("duration_string", "?")
-                uploader = item.get("uploader", "?")
-                url = item.get("webpage_url") or item.get("url")
-                labels.append(f"{title} | {uploader} | {duration}")
-                urls.append(url)
+            labels, urls = build_youtube_result_lists(results)
 
             r_idx = choose_from_list(labels, f"Resultados para: {query}")
             if r_idx is None:
@@ -614,16 +645,7 @@ def menu_youtube() -> None:
                     print("No encontré resultados.")
                     continue
 
-                labels = []
-                urls = []
-
-                for item in results:
-                    title = item.get("title", "Sin título")
-                    duration = item.get("duration_string", "?")
-                    uploader = item.get("uploader", "?")
-                    url = item.get("webpage_url") or item.get("url")
-                    labels.append(f"{title} | {uploader} | {duration}")
-                    urls.append(url)
+                labels, urls = build_youtube_result_lists(results)
 
                 idx = choose_from_list(labels, "Resultados")
                 if idx is None:
@@ -685,6 +707,8 @@ def show_help() -> None:
       - yt-dlp
 
     Novedades:
+      - búsqueda rápida en YouTube
+      - caché de búsquedas en memoria
       - elección de resolución en YouTube
       - elección de calidad en M3U/HLS (.m3u8)
       - reproducción solo audio
@@ -697,7 +721,7 @@ def show_help() -> None:
       - historial por fecha
       - categorías para IPTV
       - exportar radios a JSON
-      - buscador más rápido
+      - buscador más rápido en M3U
       - vista tipo TUI con curses o textual
     """
     print(textwrap.dedent(help_text).strip())

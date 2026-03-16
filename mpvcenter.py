@@ -246,8 +246,16 @@ def save_playlist_from_source(source: str, filename: str | None = None) -> Path:
             parsed = urlparse(source)
             name = Path(parsed.path).name or "playlist.m3u"
         else:
-            name = Path(source).name
+            name = Path(source).name or "playlist.m3u"
         filename = name
+
+    filename = filename.strip()
+
+    if not filename:
+        filename = "playlist.m3u"
+
+    if not filename.lower().endswith((".m3u", ".m3u8")):
+        filename += ".m3u"
 
     target = PLAYLISTS_DIR / filename
     target.write_text(text, encoding="utf-8")

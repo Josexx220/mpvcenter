@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 import json
+import os
 import re
 import shutil
 import subprocess
 import sys
 import textwrap
+import webbrowser
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import quote_plus, urlparse
 from urllib.request import Request, urlopen
 
 APP_DIR = Path.home() / ".mpvcenter"
@@ -182,6 +184,42 @@ def run_player(url: str, title: str | None = None, kind: str = "directo") -> Non
         subprocess.run(cmd, check=False)
     except KeyboardInterrupt:
         print("\nDetenido por el usuario.")
+
+
+def open_in_browser(url: str, title: str, kind: str = "web") -> bool:
+    if webbrowser.open(url, new=2):
+        add_recently_played(title, url, kind)
+        return True
+
+    if os.name == "nt":
+        browser_cmds = [
+            ["cmd", "/c", "start", "", url],
+            ["powershell", "-NoProfile", "-Command", "Start-Process", url],
+            ["explorer", url],
+        ]
+    else:
+        browser_cmds = [
+            ["xdg-open", url],
+            ["sensible-browser", url],
+            ["firefox", url],
+            ["google-chrome", url],
+            ["chromium", url],
+            ["brave-browser", url],
+        ]
+
+    for cmd in browser_cmds:
+        if shutil.which(cmd[0]) is None:
+            continue
+        try:
+            subprocess.run(cmd, check=False)
+            add_recently_played(title, url, kind)
+            return True
+        except Exception:
+            continue
+
+    print("[ERROR] No encontré un navegador para abrir este enlace.")
+    print("Instalá un navegador (Chrome/Firefox/Edge) y probá de nuevo.")
+    return False
 
 
 def fetch_text(source: str) -> str:
@@ -706,9 +744,36 @@ def menu_youtube() -> None:
             print("Opción inválida.")
 
 
+def menu_netflix() -> None:
+    print("\n=== NETFLIX ===")
+    print("Nota: Netflix usa DRM (Widevine), por eso se abre en navegador.")
+
+    while True:
+        print("\n1. Abrir inicio de Netflix")
+        print("2. Buscar título en Netflix")
+        print("3. Abrir Mi lista")
+        print("0. Volver")
+        op = input("\nElegí: ").strip()
+
+        if op == "1":
+            open_in_browser("https://www.netflix.com/", "Netflix - Inicio", kind="netflix")
+        elif op == "2":
+            query = input("Título a buscar: ").strip()
+            if not query:
+                continue
+            url = f"https://www.netflix.com/search?q={quote_plus(query)}"
+            open_in_browser(url, f"Netflix búsqueda: {query}", kind="netflix")
+        elif op == "3":
+            open_in_browser("https://www.netflix.com/browse/my-list", "Netflix - Mi lista", kind="netflix")
+        elif op == "0":
+            return
+        else:
+            print("Opción inválida.")
+
+
 def show_help() -> None:
     help_text = """
-    MPVCenter - reproductor simple en terminal para listas M3U, radios y YouTube
+    MPVCenter - reproductor simple en terminal para listas M3U, radios, YouTube y Netflix (web)
 
     Dependencias recomendadas:
       - mpv
@@ -723,6 +788,7 @@ def show_help() -> None:
       - historial de búsquedas
       - últimos reproducidos
       - soporte para listas M3U y radios
+      - accesos rápidos para Netflix en navegador
 
     Ideas para próximas versiones:
       - favoritos IPTV
@@ -739,7 +805,7 @@ def show_banner() -> None:
     print()
     print("========================================")
     print(f" {APP_NAME} v{VERSION}")
-    print(" M3U • Radio • YouTube • MPV")
+    print(" M3U • Radio • YouTube • Netflix • MPV")
     print("========================================")
     print()
 
@@ -761,7 +827,8 @@ def main() -> None:
         print("2. Radios")
         print("3. YouTube")
         print("4. Reproducir URL")
-        print("5. Ayuda")
+        print("5. Netflix")
+        print("6. Ayuda")
         print("0. Salir")
         op = input("\nElegí una opción: ").strip()
 
@@ -776,6 +843,8 @@ def main() -> None:
             if url:
                 run_player(url, title=url, kind="url_directa")
         elif op == "5":
+            menu_netflix()
+        elif op == "6":
             show_help()
         elif op == "0":
             print("Hasta luego.")
